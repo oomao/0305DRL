@@ -1,0 +1,301 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Grid Map — Value Iteration Solver</title>
+    <meta name="description" content="Interactive n×n grid map with value iteration policy solver">
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/style.css">
+</head>
+
+<body>
+    <div class="app-container">
+        <!-- Header -->
+        <header>
+            <h1>Generate n x n Square</h1>
+            <p>Generate an n × n grid, set start / end / obstacles, then solve with Value Iteration</p>
+        </header>
+
+        <!-- Grid Generation Card -->
+        <div class="card">
+            <h2>Generate n × n Square</h2>
+            <div class="controls">
+                <label for="grid-size">Enter a number between 3 and 10:</label>
+                <input type="number" id="grid-size" min="3" max="10" value="5">
+                <button class="btn btn-primary" id="btn-generate" onclick="generateGrid()">
+                    Generate Square
+                </button>
+            </div>
+        </div>
+
+        <!-- Grid Display Card -->
+        <div class="card" id="grid-card" style="display:none;">
+            <h2 id="grid-title">5 × 5 Square:</h2>
+            <div class="instructions">
+                1. Click on a cell to set up the <strong class="green">start grid</strong> as green or the <strong
+                    class="red">end grid</strong> as red.<br>
+                2. Click on other cells to toggle <strong class="blue">obstacles</strong> (blue). Click again to remove.
+            </div>
+
+            <div class="grid-wrapper">
+                <table class="grid-table" id="grid-table"></table>
+            </div>
+
+            <div class="legend">
+                <div class="legend-item">
+                    <div class="legend-swatch start"></div> Start
+                </div>
+                <div class="legend-item">
+                    <div class="legend-swatch end"></div> End
+                </div>
+                <div class="legend-item">
+                    <div class="legend-swatch obstacle"></div> Obstacle
+                </div>
+                <div class="legend-item">
+                    <div class="legend-swatch empty"></div> Empty
+                </div>
+            </div>
+
+            <div class="btn-row">
+                <button class="btn btn-success" id="btn-solve" onclick="solve()" disabled>
+                    ▶ Solve (Value Iteration)
+                </button>
+                <button class="btn btn-primary" onclick="resetGrid()">
+                    ↻ Reset Grid
+                </button>
+            </div>
+        </div>
+
+        <!-- Results Card -->
+        <div class="card" id="results-card" style="display:none;">
+            <h2>Value Iteration Results</h2>
+            <div class="status-bar" id="status-bar">
+                <span class="status-dot"></span>
+                <span id="status-text">γ = 0.9 · converged</span>
+            </div>
+            <div class="results-container">
+                <div class="matrix-card">
+                    <h3>Value Matrix</h3>
+                    <table class="matrix-table" id="value-matrix"></table>
+                </div>
+                <div class="matrix-card">
+                    <h3>Policy Matrix</h3>
+                    <table class="matrix-table" id="policy-matrix"></table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // ========== State ==========
+        let gridSize = 5;
+        let startCell = null;   // {r, c}
+        let endCell = null;     // {r, c}
+        let obstacles = new Set();  // "r,c" strings
+
+        // ========== Grid Generation ==========
+        function generateGrid() {
+            const input = document.getElementById('grid-size');
+            const n = parseInt(input.value);
+            if (isNaN(n) || n < 3 || n > 10) {
+                alert('請輸入 3 到 10 之間的數字。');
+                return;
+            }
+            gridSize = n;
+            startCell = null;
+            endCell = null;
+            obstacles.clear();
+            document.getElementById('results-card').style.display = 'none';
+            buildGrid();
+            document.getElementById('grid-card').style.display = 'block';
+            document.getElementById('grid-title').textContent = `${n} × ${n} Square:`;
+            updateSolveButton();
+        }
+
+        function buildGrid() {
+            const table = document.getElementById('grid-table');
+            table.innerHTML = '';
+            let cellNum = 1;
+            for (let r = 0; r < gridSize; r++) {
+                const tr = document.createElement('tr');
+                for (let c = 0; c < gridSize; c++) {
+                    const td = document.createElement('td');
+                    td.id = `cell-${r}-${c}`;
+                    td.textContent = cellNum++;
+                    td.dataset.row = r;
+                    td.dataset.col = c;
+                    // Use closure to capture r, c properly
+                    (function (row, col) {
+                        td.addEventListener('click', function () {
+                            handleCellClick(row, col);
+                        });
+                    })(r, c);
+                    tr.appendChild(td);
+                }
+                table.appendChild(tr);
+            }
+        }
+
+        // ========== Cell Click Logic ==========
+        function handleCellClick(r, c) {
+            const key = `${r},${c}`;
+
+            // If clicking on start → remove start
+            if (startCell && startCell.r === r && startCell.c === c) {
+                startCell = null;
+                refreshCellClasses();
+                updateSolveButton();
+                return;
+            }
+            // If clicking on end → remove end
+            if (endCell && endCell.r === r && endCell.c === c) {
+                endCell = null;
+                refreshCellClasses();
+                updateSolveButton();
+                return;
+            }
+            // If clicking on obstacle → remove obstacle
+            if (obstacles.has(key)) {
+                obstacles.delete(key);
+                refreshCellClasses();
+                return;
+            }
+
+            // Assign in priority: start → end → obstacle
+            if (!startCell) {
+                startCell = { r: r, c: c };
+            } else if (!endCell) {
+                endCell = { r: r, c: c };
+            } else {
+                obstacles.add(key);
+            }
+
+            refreshCellClasses();
+            updateSolveButton();
+        }
+
+        function refreshCellClasses() {
+            for (let r = 0; r < gridSize; r++) {
+                for (let c = 0; c < gridSize; c++) {
+                    const td = document.getElementById(`cell-${r}-${c}`);
+                    td.className = '';
+                    const key = `${r},${c}`;
+                    if (startCell && startCell.r === r && startCell.c === c) {
+                        td.className = 'start';
+                    } else if (endCell && endCell.r === r && endCell.c === c) {
+                        td.className = 'end';
+                    } else if (obstacles.has(key)) {
+                        td.className = 'obstacle';
+                    }
+                }
+            }
+        }
+
+        function updateSolveButton() {
+            document.getElementById('btn-solve').disabled = !(startCell && endCell);
+        }
+
+        function resetGrid() {
+            startCell = null;
+            endCell = null;
+            obstacles.clear();
+            document.getElementById('results-card').style.display = 'none';
+            refreshCellClasses();
+            updateSolveButton();
+        }
+
+        // ========== Solve ==========
+        async function solve() {
+            if (!startCell || !endCell) return;
+
+            const btn = document.getElementById('btn-solve');
+            btn.disabled = true;
+            btn.textContent = '⏳ Solving…';
+
+            const obstacleList = [];
+            obstacles.forEach(function (key) {
+                const parts = key.split(',');
+                obstacleList.push([parseInt(parts[0]), parseInt(parts[1])]);
+            });
+
+            try {
+                const res = await fetch('/api/solve', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        n: gridSize,
+                        start: [startCell.r, startCell.c],
+                        end: [endCell.r, endCell.c],
+                        obstacles: obstacleList
+                    })
+                });
+
+                if (!res.ok) {
+                    throw new Error('Server error: ' + res.status);
+                }
+
+                const data = await res.json();
+                renderResults(data);
+            } catch (err) {
+                alert('Error: ' + err.message);
+            } finally {
+                btn.disabled = false;
+                btn.textContent = '▶ Solve (Value Iteration)';
+                updateSolveButton();
+            }
+        }
+
+        // ========== Render Results ==========
+        function renderResults(data) {
+            const valueMatrix = data.value_matrix;
+            const policyMatrix = data.policy_matrix;
+
+            // Value Matrix
+            const vTable = document.getElementById('value-matrix');
+            vTable.innerHTML = '';
+            for (let r = 0; r < gridSize; r++) {
+                const tr = document.createElement('tr');
+                for (let c = 0; c < gridSize; c++) {
+                    const td = document.createElement('td');
+                    td.textContent = valueMatrix[r][c].toFixed(2);
+                    td.className = getCellTypeClass(r, c);
+                    tr.appendChild(td);
+                }
+                vTable.appendChild(tr);
+            }
+
+            // Policy Matrix
+            const pTable = document.getElementById('policy-matrix');
+            pTable.innerHTML = '';
+            for (let r = 0; r < gridSize; r++) {
+                const tr = document.createElement('tr');
+                for (let c = 0; c < gridSize; c++) {
+                    const td = document.createElement('td');
+                    const span = document.createElement('span');
+                    span.className = 'policy-arrow';
+                    span.textContent = policyMatrix[r][c];
+                    td.appendChild(span);
+                    td.className = getCellTypeClass(r, c);
+                    tr.appendChild(td);
+                }
+                pTable.appendChild(tr);
+            }
+
+            document.getElementById('results-card').style.display = 'block';
+            document.getElementById('results-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+
+        function getCellTypeClass(r, c) {
+            if (startCell && startCell.r === r && startCell.c === c) return 'cell-start';
+            if (endCell && endCell.r === r && endCell.c === c) return 'cell-end';
+            if (obstacles.has(r + ',' + c)) return 'cell-obstacle';
+            return '';
+        }
+    </script>
+</body>
+
+</html>
